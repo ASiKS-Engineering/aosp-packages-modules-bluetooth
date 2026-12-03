@@ -136,6 +136,7 @@ cc_library_static {
         "btm/btm_main.cc",
         "btm/btm_sco.cc",
         "btm/btm_sco_hci.cc",
+        "btm/btm_sco_hf_audio.cc",
         "btm/btm_sco_hfp_hal.cc",
         "btm/btm_sec.cc",
         "btm/btm_sec_api.cc",
@@ -239,6 +240,11 @@ cc_library_static {
     shared_libs: [
         "libcrypto",
     ],
+    target: {
+        android: {
+            shared_libs: ["libaaudio"],
+        },
+    },
     apex_available: ["com.android.bt"],
     host_supported: true,
     min_sdk_version: "36",
@@ -1566,6 +1572,7 @@ cc_test {
         "btm/btm_main.cc",
         "btm/btm_sco.cc",
         "btm/btm_sco_hci.cc",
+        "btm/btm_sco_hf_audio.cc",
         "btm/btm_sco_hfp_hal.cc",
         "btm/btm_sec.cc",
         "btm/btm_sec_api.cc",
@@ -1623,6 +1630,7 @@ cc_test {
     ],
     target: {
         android: {
+            shared_libs: ["libaaudio"],
             sanitize: {
                 address: false, // TODO(b/481480264) - Mts can't run with asan
             },

@@ -28,6 +28,7 @@
 #include "bta_sys.h"
 #include "device/include/esco_parameters.h"
 #include "osi/include/allocator.h"
+#include "osi/include/properties.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/btm_api_types.h"
 #include "stack/include/btm_client_interface.h"
@@ -39,6 +40,12 @@
    ESCO_PKT_TYPES_MASK_NO_3_EV5)
 
 using namespace bluetooth;
+
+/* SCO data path: false routes SCO over HCI, where btm_sco_hf_audio.cc plays
+ * and records it; true (default) expects the controller to route it to PCM. */
+static bool bta_hf_client_sco_offload() {
+  return !osi_property_get_bool("bluetooth.hfp.hf.software_datapath.enabled", false);
+}
 
 enum {
   BTA_HF_CLIENT_SCO_LISTEN_E,
@@ -119,19 +126,19 @@ static void bta_hf_client_sco_conn_rsp(tBTA_HF_CLIENT_CB* client_cb,
   if (client_cb->sco_state == BTA_HF_CLIENT_SCO_LISTEN_ST) {
     if (p_data->link_type == BTM_LINK_TYPE_SCO) {
       // SCO
-      resp = esco_parameters_for_codec(SCO_CODEC_CVSD_D1, true);
+      resp = esco_parameters_for_codec(SCO_CODEC_CVSD_D1, bta_hf_client_sco_offload());
     } else if (client_cb->negotiated_codec == BTM_SCO_CODEC_LC3) {
       // eSCO LC3, HFP 1.9
-      resp = esco_parameters_for_codec(ESCO_CODEC_LC3_T2, true);
+      resp = esco_parameters_for_codec(ESCO_CODEC_LC3_T2, bta_hf_client_sco_offload());
     } else if (client_cb->negotiated_codec == BTM_SCO_CODEC_MSBC) {
       // eSCO mSBC
-      resp = esco_parameters_for_codec(ESCO_CODEC_MSBC_T2, true);
+      resp = esco_parameters_for_codec(ESCO_CODEC_MSBC_T2, bta_hf_client_sco_offload());
     } else if (bta_hf_client_cb_arr.features & BTA_HF_CLIENT_FEAT_ESCO_S4) {
       // eSCO CVSD, HFP 1.7 requires S4
-      resp = esco_parameters_for_codec(ESCO_CODEC_CVSD_S4, true);
+      resp = esco_parameters_for_codec(ESCO_CODEC_CVSD_S4, bta_hf_client_sco_offload());
     } else {
       // eSCO CVSD, S3 is preferred by default(before HFP 1.7)
-      resp = esco_parameters_for_codec(ESCO_CODEC_CVSD_S3, true);
+      resp = esco_parameters_for_codec(ESCO_CODEC_CVSD_S3, bta_hf_client_sco_offload());
     }
 
     /* tell sys to stop av if any */
@@ -251,10 +258,10 @@ static void bta_hf_client_sco_create(tBTA_HF_CLIENT_CB* client_cb, bool is_orig)
   if ((bta_hf_client_cb_arr.features & BTA_HF_CLIENT_FEAT_ESCO_S4) &&
       (client_cb->peer_features & BTA_HF_CLIENT_PEER_ESCO_S4)) {
     // eSCO CVSD, HFP 1.7 requires S4
-    params = esco_parameters_for_codec(ESCO_CODEC_CVSD_S4, true);
+    params = esco_parameters_for_codec(ESCO_CODEC_CVSD_S4, bta_hf_client_sco_offload());
   } else {
     // eSCO CVSD, S3 is preferred by default(before HFP 1.7)
-    params = esco_parameters_for_codec(ESCO_CODEC_CVSD_S3, true);
+    params = esco_parameters_for_codec(ESCO_CODEC_CVSD_S3, bta_hf_client_sco_offload());
   }
 
   /* if initiating set current scb and peer bd addr */

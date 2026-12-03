@@ -53,6 +53,29 @@ size_t read(uint8_t* p_buf, uint32_t len);
 size_t write(const uint8_t* buf, uint32_t len);
 }  // namespace bluetooth::audio::sco
 
+/* HFP hands-free (HF) audio for SCO over HCI, played and recorded through
+ * AAudio (see btm_sco_hf_audio.cc). */
+namespace bluetooth::audio::sco::hf {
+
+/* True when bluetooth.hfp.hf.software_datapath.enabled is set */
+bool is_enabled();
+
+/* Opens the AAudio streams for an in-band SCO link with the given codec */
+void start(tBTM_SCO_CODEC_TYPE codec);
+
+/* Closes the AAudio streams */
+void stop();
+
+/* True between start() and stop() */
+bool is_active();
+
+/* Microphone PCM for SCO Tx; always fills len bytes while active */
+size_t read(uint8_t* p_buf, uint32_t len);
+
+/* PCM from SCO Rx for playback */
+size_t write(const uint8_t* buf, uint32_t len);
+}  // namespace bluetooth::audio::sco::hf
+
 /* SCO-over-HCI audio HFP WBS related definitions */
 namespace bluetooth::audio::sco::wbs {
 

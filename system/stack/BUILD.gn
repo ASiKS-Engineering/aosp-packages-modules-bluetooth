@@ -106,6 +106,7 @@ source_set("stack") {
     "btm/btm_main.cc",
     "btm/btm_sco.cc",
     "btm/btm_sco_hci.cc",
+    "btm/btm_sco_hf_audio.cc",
     "btm/btm_sco_hfp_hal_linux.cc",
     "btm/btm_sec.cc",
     "btm/btm_sec_api.cc",

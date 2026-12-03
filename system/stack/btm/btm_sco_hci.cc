@@ -147,9 +147,19 @@ size_t write(const uint8_t* p_buf, uint32_t len) {
 void open() {}
 void cleanup() {}
 
-size_t read(uint8_t* p_buf, uint32_t len) { return bta_ag_sco_read(p_buf, len); }
+size_t read(uint8_t* p_buf, uint32_t len) {
+  if (hf::is_active()) {
+    return hf::read(p_buf, len);
+  }
+  return bta_ag_sco_read(p_buf, len);
+}
 
-size_t write(const uint8_t* p_buf, uint32_t len) { return bta_ag_sco_write(p_buf, len); }
+size_t write(const uint8_t* p_buf, uint32_t len) {
+  if (hf::is_active()) {
+    return hf::write(p_buf, len);
+  }
+  return bta_ag_sco_write(p_buf, len);
+}
 #endif
 
 enum decode_buf_state {

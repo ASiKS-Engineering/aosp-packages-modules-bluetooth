@@ -165,6 +165,7 @@ void tSCO_CB::Init() {
 
 void tSCO_CB::Free() {
   cpp::shut_down_sco();
+  bluetooth::audio::sco::hf::stop();
   bluetooth::audio::sco::cleanup();
 }
 /******************************************************************************/
@@ -1043,6 +1044,7 @@ void btm_sco_connected(const RawAddress& bda, uint16_t hci_handle, tBTM_ESCO_DAT
 
         std::fill(std::begin(btm_pcm_buf), std::end(btm_pcm_buf), 0);
         bluetooth::audio::sco::open();
+        bluetooth::audio::sco::hf::start(codec_type);
       }
       return;
     }
@@ -1305,6 +1307,7 @@ static void btm_sco_on_disconnected(uint16_t hci_handle, tHCI_REASON reason) {
       cleanup();
     }
 
+    bluetooth::audio::sco::hf::stop();
     bluetooth::audio::sco::cleanup();
   }
 }
