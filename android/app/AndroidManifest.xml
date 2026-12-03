@@ -64,7 +64,10 @@
     <uses-permission android:name="android.permission.READ_COMPAT_CHANGE_CONFIG" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
     <uses-permission android:name="android.permission.QUERY_AUDIO_STATE"/>
-    <!-- Microphone for HFP hands-free calls with SCO over HCI (btm_sco_hf_audio.cc) -->
+    <!-- Microphone for HFP hands-free calls with SCO over HCI (btm_sco_hf_audio.cc).
+         CAPTURE_AUDIO_OUTPUT lets the capture run while the audio mode is IN_CALL;
+         without it the audio policy silences it. -->
+    <uses-permission android:name="android.permission.CAPTURE_AUDIO_OUTPUT"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.READ_CALL_LOG"/>
     <uses-permission android:name="android.permission.READ_CONTACTS"/>
