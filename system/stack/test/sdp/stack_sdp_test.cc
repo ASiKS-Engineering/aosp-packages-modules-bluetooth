@@ -13,26 +13,33 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <bluetooth/log.h>
+#include <com_android_bluetooth_flags.h>
 #include <frameworks/proto_logging/stats/enums/bluetooth/enums.pb.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <stdlib.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
-#include "bta/ag/bta_ag_int.h"
 #include "bta/sys/bta_sys.h"
+#include "btif/include/stack_manager.h"
+#include "btif_status.h"
 #include "include/macros.h"
 #include "osi/include/allocator.h"
+#include "profile/avrcp/avrcp_config.h"
+#include "stack/include/avrc_defs.h"
+#include "stack/include/bt_types.h"
 #include "stack/include/bt_uuid16.h"
+#include "stack/include/main_thread.h"
 #include "stack/include/sdp_api.h"
 #include "stack/include/sdpdefs.h"
 #include "stack/mock/mock_stack_l2cap_interface.h"
 #include "stack/sdp/internal/sdp_api.h"
 #include "stack/sdp/sdpint.h"
-#include "test/fake/fake_osi.h"
-#include "test/mock/mock_osi_allocator.h"
 
 #ifndef BT_DEFAULT_BUFFER_SIZE
 #define BT_DEFAULT_BUFFER_SIZE (4096 + 16)
@@ -51,9 +58,21 @@ using ::testing::StrEq;
 using ::testing::StrictMock;
 using ::testing::Test;
 
-// TODO: remove dependency on BTA symbols.
-bool bta_ag_get_swb_supported() { return false; }
 void bta_sys_add_uuid(uint16_t) {}
+
+bluetooth::common::MessageLoopThread message_loop_thread("test message loop");
+
+BtStatus do_in_main_thread(base::OnceClosure task) {
+  if (!message_loop_thread.DoInThread(std::move(task))) {
+    bluetooth::log::error("failed to post task to task runner!");
+    return BtifStatus(FAIL);
+  }
+  return BtifStatus();
+}
+
+bool is_main_thread() { return message_loop_thread.IsRunningOnSameThread(); }
+
+bluetooth::common::MessageLoopThread* get_main_thread() { return &message_loop_thread; }
 
 namespace {
 constexpr uint8_t kSDP_MAX_CONNECTIONS = static_cast<uint8_t>(SDP_MAX_CONNECTIONS);
@@ -65,8 +84,11 @@ tSDP_DISCOVERY_DB* sdp_db = nullptr;
 class StackSdpWithMocksTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    fake_osi_ = std::make_unique<test::fake::FakeOsi>();
     bluetooth::testing::stack::l2cap::set_interface(&mock_stack_l2cap_interface_);
+    message_loop_thread.StartUp();
+    if (!message_loop_thread.IsRunning()) {
+      bluetooth::log::error("unable to create message loop thread.");
+    }
 
     EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_RegisterWithSecurity(_, _, _, _, _, _, _))
             .WillOnce(DoAll(SaveArg<1>(&l2cap_callbacks), ::testing::ReturnArg<0>()));
@@ -74,24 +96,27 @@ protected:
   }
 
   void TearDown() override {
+    message_loop_thread.ShutDown();
     bluetooth::testing::stack::l2cap::reset_interface();
-    fake_osi_.reset();
   }
 
   tL2CAP_APPL_INFO l2cap_callbacks{};
   bluetooth::testing::stack::l2cap::Mock mock_stack_l2cap_interface_;
-  std::unique_ptr<test::fake::FakeOsi> fake_osi_;
 };
 
 class StackSdpInitTest : public StackSdpWithMocksTest {
 protected:
   void SetUp() override {
     StackSdpWithMocksTest::SetUp();
+    GetInterfaceToProfiles()->profileSpecific_HACK->AVRC_GetProfileVersion = []() -> uint16_t {
+      return AVRC_REV_1_5;
+    };
     sdp_init();
     sdp_db = (tSDP_DISCOVERY_DB*)osi_malloc(BT_DEFAULT_BUFFER_SIZE);
   }
 
   void TearDown() override {
+    GetInterfaceToProfiles()->profileSpecific_HACK->AVRC_GetProfileVersion = nullptr;
     osi_free(sdp_db);
     sdp_free();
     StackSdpWithMocksTest::TearDown();
@@ -128,7 +153,7 @@ TEST_F(StackSdpInitTest, sdp_service_search_request) {
   ASSERT_EQ(p_ccb->con_state, tSDP_STATE::CONNECTED);
 
   sdp_disconnect(p_ccb, tSDP_STATUS::SDP_SUCCESS);
-  sdp_cb.reg_info.pL2CA_DisconnectCfm_Cb(p_ccb->connection_id, 0);
+  sdp_cb.reg_info.pL2CA_DisconnectCfm_Cb(p_ccb->connection_id, tL2CAP_CONN::OK);
 
   ASSERT_EQ(p_ccb->con_state, tSDP_STATE::IDLE);
 }
@@ -185,7 +210,7 @@ TEST_F(StackSdpInitTest, sdp_service_search_request_queuing) {
   ASSERT_EQ(p_ccb2->con_state, tSDP_STATE::CONNECTED);
 
   sdp_disconnect(p_ccb2, tSDP_STATUS::SDP_SUCCESS);
-  sdp_cb.reg_info.pL2CA_DisconnectCfm_Cb(p_ccb2->connection_id, 0);
+  sdp_cb.reg_info.pL2CA_DisconnectCfm_Cb(p_ccb2->connection_id, tL2CAP_CONN::OK);
 
   ASSERT_EQ(p_ccb1->con_state, tSDP_STATE::IDLE);
   ASSERT_EQ(p_ccb2->con_state, tSDP_STATE::IDLE);
@@ -223,7 +248,7 @@ TEST_F(StackSdpInitTest, sdp_service_search_request_queuing_race_condition) {
   ASSERT_EQ(p_ccb1->con_state, tSDP_STATE::CONNECTED);
 
   sdp_disconnect(p_ccb1, tSDP_STATUS::SDP_SUCCESS);
-  sdp_cb.reg_info.pL2CA_DisconnectCfm_Cb(p_ccb1->connection_id, 0);
+  sdp_cb.reg_info.pL2CA_DisconnectCfm_Cb(p_ccb1->connection_id, tL2CAP_CONN::OK);
 
   const uint16_t cid2 = L2CA_ConnectReqWithSecurity_cid + 1;
   ASSERT_NE(cid1, cid2);  // The callback a queued a new request
@@ -471,9 +496,35 @@ TEST_F(StackSdpInitTest, sdpu_dump_all_ccb) {
   sdpu_dump_all_ccb();
 }
 
-TEST_F(StackSdpInitTest, SDP_Dumpsys) { SDP_Dumpsys(1); }
+TEST_F(StackSdpInitTest, SDP_Dumpsys) {
+  set_com_android_bluetooth_flags_safe_sdp_dumpsys(false);
+  SDP_Dumpsys(1);
+}
+
+TEST_F(StackSdpInitTest, SDP_Dumpsys_safe) {
+  set_com_android_bluetooth_flags_safe_sdp_dumpsys(true);
+  SDP_Dumpsys(1);
+}
 
 TEST_F(StackSdpInitTest, SDP_Dumpsys_ccb) {
+  set_com_android_bluetooth_flags_safe_sdp_dumpsys(false);
+  uint16_t cid = L2CA_ConnectReqWithSecurity_cid;
+  EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_ConnectReqWithSecurity(_, _, _))
+          .WillRepeatedly(Invoke([&cid](uint16_t /* psm */, const RawAddress& /* p_bd_addr */,
+                                        uint16_t /* sec_level */) -> uint16_t { return cid++; }));
+
+  for (uint8_t i = 0; i < kSDP_MAX_CONNECTIONS; i++) {
+    RawAddress bd_addr = RawAddress(std::array<uint8_t, 6>({0x11, 0x22, 0x33, 0x44, 0x55, i}));
+    ASSERT_NE(nullptr, sdp_conn_originate(bd_addr));
+  }
+  RawAddress bd_addr_fail = RawAddress("11:22:33:44:55:ff");
+  ASSERT_EQ(nullptr, sdp_conn_originate(bd_addr_fail));
+
+  SDP_Dumpsys(1);
+}
+
+TEST_F(StackSdpInitTest, SDP_Dumpsys_ccb_safe) {
+  set_com_android_bluetooth_flags_safe_sdp_dumpsys(true);
   uint16_t cid = L2CA_ConnectReqWithSecurity_cid;
   EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_ConnectReqWithSecurity(_, _, _))
           .WillRepeatedly(Invoke([&cid](uint16_t /* psm */, const RawAddress& /* p_bd_addr */,
@@ -513,4 +564,392 @@ TEST_F(StackSdpInitTest, sdp_cancel_pending_conn) {
   sdp_disconnect(p_ccb2, tSDP_STATUS::SDP_CANCEL);
   ASSERT_EQ(p_ccb1->con_state, tSDP_STATE::IDLE);
   ASSERT_EQ(p_ccb2->con_state, tSDP_STATE::IDLE);
+}
+
+TEST_F(StackSdpInitTest, write_read_max_attr_len_slicing) {
+  uint32_t handle = SDP_CreateRecord();
+  ASSERT_NE(handle, 0u);
+
+  // Write max size attribute payload into DB
+  std::vector<uint8_t> val(SDP_MAX_ATTR_LEN, 'A');
+  ASSERT_TRUE(SDP_AddAttribute(handle, 0x1234, TEXT_STR_DESC_TYPE, val.size(), val.data()));
+
+  // Prepare Server CCB
+  tCONN_CB* p_ccb = sdpu_allocate_ccb();
+  ASSERT_NE(p_ccb, nullptr);
+  p_ccb->con_state = tSDP_STATE::CONNECTED;
+  p_ccb->connection_id = L2CA_ConnectReqWithSecurity_cid;
+  p_ccb->rem_mtu_size = 512;
+
+  std::vector<uint8_t> accumulated_attr_list;
+  bool hit_continuation = false;
+  uint16_t cont_offset = 0;
+
+  for (int i = 0; i < 50; ++i) {
+    // Allocate request msg buffer
+    BT_HDR* p_req_msg = (BT_HDR*)osi_malloc(SDP_DATA_BUF_SIZE);
+    p_req_msg->offset = L2CAP_MIN_OFFSET;
+    uint8_t* p_req = (uint8_t*)(p_req_msg + 1) + L2CAP_MIN_OFFSET;
+
+    // Build SDP request header
+    UINT8_TO_BE_STREAM(p_req, SDP_PDU_SERVICE_ATTR_REQ);
+    UINT16_TO_BE_STREAM(p_req, 1);
+
+    // Skip param_len for now
+    uint8_t* p_param_len = p_req;
+    p_req += 2;
+
+    uint8_t* p_param_start = p_req;
+
+    UINT32_TO_BE_STREAM(p_req, handle);
+    // max_list_len = 50 to force slicing
+    UINT16_TO_BE_STREAM(p_req, 50);
+
+    // Attribute ID list containing 0x1234
+    UINT8_TO_BE_STREAM(p_req, 0x35);
+    UINT8_TO_BE_STREAM(p_req, 0x03);
+    UINT8_TO_BE_STREAM(p_req, 0x09);
+    UINT16_TO_BE_STREAM(p_req, 0x1234);
+
+    // Continuation state
+    if (hit_continuation) {
+      UINT8_TO_BE_STREAM(p_req, 2);
+      UINT16_TO_BE_STREAM(p_req, cont_offset);
+    } else {
+      UINT8_TO_BE_STREAM(p_req, 0);
+    }
+
+    uint16_t param_len = p_req - p_param_start;
+    p_req = p_param_len;
+    UINT16_TO_BE_STREAM(p_req, param_len);
+
+    p_req_msg->len =
+            (p_param_start - (uint8_t*)p_req_msg) + param_len - sizeof(BT_HDR) - L2CAP_MIN_OFFSET;
+
+    BT_HDR* p_rsp_msg = nullptr;
+    EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_DataWrite(L2CA_ConnectReqWithSecurity_cid, _))
+            .WillOnce(Invoke([&p_rsp_msg](uint16_t /* cid */, BT_HDR* p_data) -> tL2CAP_DW_RESULT {
+              p_rsp_msg = p_data;
+              return tL2CAP_DW_RESULT::SUCCESS;
+            }));
+
+    sdp_server_handle_client_req(p_ccb, p_req_msg);
+    osi_free(p_req_msg);
+
+    ASSERT_NE(p_rsp_msg, nullptr);
+    uint8_t* p_rsp = (uint8_t*)(p_rsp_msg + 1) + p_rsp_msg->offset;
+    uint8_t pdu_id;
+    BE_STREAM_TO_UINT8(pdu_id, p_rsp);
+
+    ASSERT_EQ(pdu_id, SDP_PDU_SERVICE_ATTR_RSP);
+
+    uint16_t rsp_trans_num, rsp_param_len;
+    BE_STREAM_TO_UINT16(rsp_trans_num, p_rsp);
+    BE_STREAM_TO_UINT16(rsp_param_len, p_rsp);
+
+    uint16_t attr_list_bytes;
+    BE_STREAM_TO_UINT16(attr_list_bytes, p_rsp);
+
+    accumulated_attr_list.insert(accumulated_attr_list.end(), p_rsp, p_rsp + attr_list_bytes);
+    p_rsp += attr_list_bytes;
+
+    uint8_t rsp_cont_len;
+    BE_STREAM_TO_UINT8(rsp_cont_len, p_rsp);
+    if (rsp_cont_len == 2) {
+      hit_continuation = true;
+      BE_STREAM_TO_UINT16(cont_offset, p_rsp);
+    } else {
+      hit_continuation = false;
+    }
+
+    osi_free(p_rsp_msg);
+
+    if (!hit_continuation) {
+      break;
+    }
+  }
+
+  ASSERT_FALSE(hit_continuation);
+
+  // Verification
+  ASSERT_GE(accumulated_attr_list.size(), 3u + 3u + 400u);
+
+  uint8_t* p_acc = accumulated_attr_list.data();
+  uint8_t seq_descr;
+  BE_STREAM_TO_UINT8(seq_descr, p_acc);
+  // 0x36: DATA_ELE_SEQ_DESC_TYPE | SIZE_IN_NEXT_WORD ((6 << 3) | 6)
+  ASSERT_EQ(seq_descr, 0x36);
+  uint16_t seq_len;
+  BE_STREAM_TO_UINT16(seq_len, p_acc);
+  // Total sequence nested length: 3 (Attr ID element) + 3 (string val header) +
+  // 400 (payload) = 406
+  ASSERT_EQ(seq_len, 406);
+
+  uint8_t id_descr;
+  BE_STREAM_TO_UINT8(id_descr, p_acc);
+  // 0x09: UINT_DESC_TYPE | SIZE_TWO_BYTES ((1 << 3) | 1)
+  ASSERT_EQ(id_descr, 0x09);
+  uint16_t returned_id;
+  BE_STREAM_TO_UINT16(returned_id, p_acc);
+  // Check the element returned has attribute ID 0x1234
+  ASSERT_EQ(returned_id, 0x1234);
+
+  uint8_t val_descr;
+  BE_STREAM_TO_UINT8(val_descr, p_acc);
+  // 0x26: TEXT_STR_DESC_TYPE | SIZE_IN_NEXT_WORD ((4 << 3) | 6)
+  ASSERT_EQ(val_descr, 0x26);
+  uint16_t val_len;
+  BE_STREAM_TO_UINT16(val_len, p_acc);
+  // 400 bytes matching stored SDP_MAX_ATTR_LEN (and not truncated to < 400)
+  ASSERT_EQ(val_len, 400);
+
+  // Validate the payload bytes match our expected write data
+  for (int i = 0; i < 400; ++i) {
+    ASSERT_EQ(p_acc[i], 'A');
+  }
+
+  sdpu_release_ccb(*p_ccb);
+  SDP_DeleteRecord(handle);
+}
+
+TEST_F(StackSdpInitTest, SDP_InitDiscoveryDb_Success) {
+  uint32_t len = sizeof(tSDP_DISCOVERY_DB) + 100;
+  tSDP_DISCOVERY_DB* p_db = (tSDP_DISCOVERY_DB*)osi_malloc(len);
+
+  bluetooth::Uuid uuid_list[] = {bluetooth::Uuid::From16Bit(0x1101),
+                                 bluetooth::Uuid::From16Bit(0x1102)};
+  uint16_t attr_list[] = {0x0004, 0x0001, 0x0009};
+
+  // Verifies correct behavior for valid input
+  EXPECT_TRUE(SDP_InitDiscoveryDb(p_db, len, 2, uuid_list, 3, attr_list));
+
+  EXPECT_EQ(p_db->mem_size, len - sizeof(tSDP_DISCOVERY_DB));
+  EXPECT_EQ(p_db->mem_free, p_db->mem_size);
+  EXPECT_EQ(p_db->num_uuid_filters, 2);
+  EXPECT_EQ(p_db->uuid_filters[0], bluetooth::Uuid::From16Bit(0x1101));
+  EXPECT_EQ(p_db->uuid_filters[1], bluetooth::Uuid::From16Bit(0x1102));
+
+  EXPECT_EQ(p_db->num_attr_filters, 3);
+  // Attributes should be sorted in ascending order
+  EXPECT_EQ(p_db->attr_filters[0], 0x0001);
+  EXPECT_EQ(p_db->attr_filters[1], 0x0004);
+  EXPECT_EQ(p_db->attr_filters[2], 0x0009);
+
+  osi_free(p_db);
+}
+
+TEST_F(StackSdpInitTest, SDP_InitDiscoveryDb_Failure) {
+  uint32_t len = sizeof(tSDP_DISCOVERY_DB) + 100;
+  tSDP_DISCOVERY_DB* p_db = (tSDP_DISCOVERY_DB*)osi_malloc(len);
+
+  // Verifies failure when p_db is null
+  EXPECT_FALSE(SDP_InitDiscoveryDb(nullptr, len, 0, nullptr, 0, nullptr));
+
+  // Verifies failure when len is too small
+  EXPECT_FALSE(SDP_InitDiscoveryDb(p_db, sizeof(tSDP_DISCOVERY_DB) - 1, 0, nullptr, 0, nullptr));
+
+  // Verifies failure when num_uuid exceeds max
+  EXPECT_FALSE(SDP_InitDiscoveryDb(p_db, len, SDP_MAX_UUID_FILTERS + 1, nullptr, 0, nullptr));
+
+  // Verifies failure when num_attr exceeds max
+  EXPECT_FALSE(SDP_InitDiscoveryDb(p_db, len, 0, nullptr, SDP_MAX_ATTR_FILTERS + 1, nullptr));
+
+  osi_free(p_db);
+}
+
+TEST_F(StackSdpInitTest, SDP_FindServiceUUIDInRec_Standard) {
+  tSDP_DISC_REC rec{};
+  tSDP_DISC_ATTR attr{};
+  tSDP_DISC_ATTR sub_attr{};
+
+  rec.p_first_attr = &attr;
+
+  attr.attr_id = ATTR_ID_SERVICE_CLASS_ID_LIST;
+  attr.attr_len_type = (DATA_ELE_SEQ_DESC_TYPE << 12) | 2;
+  attr.attr_value.v.p_sub_attr = &sub_attr;
+
+  sub_attr.attr_len_type = (UUID_DESC_TYPE << 12) | 2;
+  sub_attr.attr_value.v.u16 = 0x1101;
+
+  bluetooth::Uuid uuid;
+  // Verifies that a standard UUID attribute is successfully parsed
+  EXPECT_TRUE(SDP_FindServiceUUIDInRec(&rec, &uuid));
+  EXPECT_EQ(uuid, bluetooth::Uuid::From16Bit(0x1101));
+}
+
+TEST_F(StackSdpInitTest, SDP_FindServiceUUIDInRec_ToyotaWorkaround) {
+  tSDP_DISC_REC rec{};
+  tSDP_DISC_ATTR attr{};
+  tSDP_DISC_ATTR sub_attr{};
+  tSDP_DISC_ATTR extra_sub_attr{};
+
+  rec.p_first_attr = &attr;
+
+  attr.attr_id = ATTR_ID_SERVICE_CLASS_ID_LIST;
+  attr.attr_len_type = (DATA_ELE_SEQ_DESC_TYPE << 12) | 2;
+  attr.attr_value.v.p_sub_attr = &sub_attr;
+
+  // Toyota workaround: extra data element sequence
+  sub_attr.attr_len_type = (DATA_ELE_SEQ_DESC_TYPE << 12) | 2;
+  sub_attr.attr_value.v.p_sub_attr = &extra_sub_attr;
+
+  extra_sub_attr.attr_len_type = (UUID_DESC_TYPE << 12) | 2;
+  extra_sub_attr.attr_value.v.u16 = 0x1105;
+
+  bluetooth::Uuid uuid;
+  // Verifies that a UUID nested inside a DATA_ELE_SEQ_DESC_TYPE is successfully extracted
+  EXPECT_TRUE(SDP_FindServiceUUIDInRec(&rec, &uuid));
+  EXPECT_EQ(uuid, bluetooth::Uuid::From16Bit(0x1105));
+}
+
+TEST_F(StackSdpInitTest, SDP_FindServiceUUIDInRec_NotFound) {
+  tSDP_DISC_REC rec{};
+  tSDP_DISC_ATTR attr{};
+
+  rec.p_first_attr = &attr;
+
+  attr.attr_id = ATTR_ID_SERVICE_CLASS_ID_LIST;
+  attr.attr_len_type = (DATA_ELE_SEQ_DESC_TYPE << 12) | 2;
+  attr.attr_value.v.p_sub_attr = nullptr;
+
+  bluetooth::Uuid uuid;
+  // Verifies that the function returns false when no valid UUID is present
+  EXPECT_FALSE(SDP_FindServiceUUIDInRec(&rec, &uuid));
+}
+
+TEST_F(StackSdpInitTest, SDP_SetLocalDiRecord_Success) {
+  tSDP_DI_RECORD di_rec{};
+  di_rec.vendor = 0x1234;
+  di_rec.vendor_id_source = 1;
+  di_rec.product = 0x5678;
+  di_rec.version = 0x0100;
+  di_rec.primary_record = true;
+  snprintf(di_rec.client_executable_url, sizeof(di_rec.client_executable_url),
+           "http://example.com");
+  snprintf(di_rec.service_description, sizeof(di_rec.service_description), "Test Service");
+  snprintf(di_rec.documentation_url, sizeof(di_rec.documentation_url), "http://example.com/doc");
+
+  uint32_t handle = 0;
+  // Verifies that a local DI record is successfully registered
+  EXPECT_EQ(SDP_SetLocalDiRecord(&di_rec, &handle), tSDP_STATUS::SDP_SUCCESS);
+  EXPECT_NE(handle, 0u);
+}
+
+TEST_F(StackSdpInitTest, SDP_SetLocalDiRecord_NullInput) {
+  uint32_t handle = 0;
+  // Verifies failure when input record is null
+  EXPECT_EQ(SDP_SetLocalDiRecord(nullptr, &handle), tSDP_STATUS::SDP_ILLEGAL_PARAMETER);
+}
+
+TEST_F(StackSdpInitTest, sdp_server_process_service_attr_req_avrcp) {
+  uint32_t handle = SDP_CreateRecord();
+  ASSERT_NE(handle, 0u);
+
+  uint16_t service_uuid = UUID_SERVCLASS_AV_REM_CTRL_TARGET;
+  ASSERT_TRUE(SDP_AddServiceClassIdList(handle, 1, &service_uuid));
+  ASSERT_TRUE(SDP_AddProfileDescriptorList(handle, UUID_SERVCLASS_AV_REMOTE_CONTROL, AVRC_REV_1_5));
+
+  uint16_t features = AVRCP_SUPF_TG_1_5;
+  uint8_t feat_bytes[2];
+  UINT16_TO_BE_FIELD(feat_bytes, features);
+  ASSERT_TRUE(SDP_AddAttribute(handle, ATTR_ID_SUPPORTED_FEATURES, UINT_DESC_TYPE, 2, feat_bytes));
+
+  tCONN_CB* p_ccb = sdpu_allocate_ccb();
+  ASSERT_NE(p_ccb, nullptr);
+  p_ccb->con_state = tSDP_STATE::CONNECTED;
+  p_ccb->connection_id = L2CA_ConnectReqWithSecurity_cid;
+  p_ccb->rem_mtu_size = 512;
+
+  BT_HDR* p_req_msg = (BT_HDR*)osi_malloc(SDP_DATA_BUF_SIZE);
+  p_req_msg->offset = L2CAP_MIN_OFFSET;
+  uint8_t* p_req = (uint8_t*)(p_req_msg + 1) + L2CAP_MIN_OFFSET;
+
+  UINT8_TO_BE_STREAM(p_req, SDP_PDU_SERVICE_ATTR_REQ);
+  UINT16_TO_BE_STREAM(p_req, 1);
+  uint8_t* p_param_len = p_req;
+  p_req += 2;
+  uint8_t* p_param_start = p_req;
+
+  UINT32_TO_BE_STREAM(p_req, handle);
+  UINT16_TO_BE_STREAM(p_req, 200);
+
+  // Attribute ID list containing ATTR_ID_SUPPORTED_FEATURES (0x0311)
+  UINT8_TO_BE_STREAM(p_req, 0x35);
+  UINT8_TO_BE_STREAM(p_req, 0x03);
+  UINT8_TO_BE_STREAM(p_req, 0x09);
+  UINT16_TO_BE_STREAM(p_req, ATTR_ID_SUPPORTED_FEATURES);
+
+  UINT8_TO_BE_STREAM(p_req, 0);
+
+  uint16_t param_len = p_req - p_param_start;
+  p_req = p_param_len;
+  UINT16_TO_BE_STREAM(p_req, param_len);
+  p_req_msg->len =
+          (p_param_start - (uint8_t*)p_req_msg) + param_len - sizeof(BT_HDR) - L2CAP_MIN_OFFSET;
+
+  EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_DataWrite(L2CA_ConnectReqWithSecurity_cid, _))
+          .WillOnce(Return(tL2CAP_DW_RESULT::SUCCESS));
+
+  sdp_server_handle_client_req(p_ccb, p_req_msg);
+  osi_free(p_req_msg);
+  SDP_DeleteRecord(handle);
+}
+
+TEST_F(StackSdpInitTest, sdp_server_process_service_search_attr_req_avrcp) {
+  uint32_t handle = SDP_CreateRecord();
+  ASSERT_NE(handle, 0u);
+
+  uint16_t service_uuid = UUID_SERVCLASS_AV_REM_CTRL_TARGET;
+  ASSERT_TRUE(SDP_AddServiceClassIdList(handle, 1, &service_uuid));
+  ASSERT_TRUE(SDP_AddProfileDescriptorList(handle, UUID_SERVCLASS_AV_REMOTE_CONTROL, AVRC_REV_1_5));
+
+  uint16_t features = AVRCP_SUPF_TG_1_5;
+  uint8_t feat_bytes[2];
+  UINT16_TO_BE_FIELD(feat_bytes, features);
+  ASSERT_TRUE(SDP_AddAttribute(handle, ATTR_ID_SUPPORTED_FEATURES, UINT_DESC_TYPE, 2, feat_bytes));
+
+  tCONN_CB* p_ccb = sdpu_allocate_ccb();
+  ASSERT_NE(p_ccb, nullptr);
+  p_ccb->con_state = tSDP_STATE::CONNECTED;
+  p_ccb->connection_id = L2CA_ConnectReqWithSecurity_cid;
+  p_ccb->rem_mtu_size = 512;
+
+  BT_HDR* p_req_msg = (BT_HDR*)osi_malloc(SDP_DATA_BUF_SIZE);
+  p_req_msg->offset = L2CAP_MIN_OFFSET;
+  uint8_t* p_req = (uint8_t*)(p_req_msg + 1) + L2CAP_MIN_OFFSET;
+
+  UINT8_TO_BE_STREAM(p_req, SDP_PDU_SERVICE_SEARCH_ATTR_REQ);
+  UINT16_TO_BE_STREAM(p_req, 1);
+  uint8_t* p_param_len = p_req;
+  p_req += 2;
+  uint8_t* p_param_start = p_req;
+
+  // UUID Sequence containing UUID_SERVCLASS_AV_REM_CTRL_TARGET (0x110C)
+  UINT8_TO_BE_STREAM(p_req, 0x35);
+  UINT8_TO_BE_STREAM(p_req, 0x03);
+  UINT8_TO_BE_STREAM(p_req, 0x19);
+  UINT16_TO_BE_STREAM(p_req, UUID_SERVCLASS_AV_REM_CTRL_TARGET);
+
+  UINT16_TO_BE_STREAM(p_req, 200);
+
+  // Attribute ID list containing ATTR_ID_SUPPORTED_FEATURES (0x0311)
+  UINT8_TO_BE_STREAM(p_req, 0x35);
+  UINT8_TO_BE_STREAM(p_req, 0x03);
+  UINT8_TO_BE_STREAM(p_req, 0x09);
+  UINT16_TO_BE_STREAM(p_req, ATTR_ID_SUPPORTED_FEATURES);
+
+  UINT8_TO_BE_STREAM(p_req, 0);
+
+  uint16_t param_len = p_req - p_param_start;
+  p_req = p_param_len;
+  UINT16_TO_BE_STREAM(p_req, param_len);
+  p_req_msg->len =
+          (p_param_start - (uint8_t*)p_req_msg) + param_len - sizeof(BT_HDR) - L2CAP_MIN_OFFSET;
+
+  EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_DataWrite(L2CA_ConnectReqWithSecurity_cid, _))
+          .WillOnce(Return(tL2CAP_DW_RESULT::SUCCESS));
+
+  sdp_server_handle_client_req(p_ccb, p_req_msg);
+  osi_free(p_req_msg);
+  SDP_DeleteRecord(handle);
 }

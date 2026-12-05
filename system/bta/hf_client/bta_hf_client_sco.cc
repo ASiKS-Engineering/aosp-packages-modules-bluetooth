@@ -28,7 +28,7 @@
 #include "bta_sys.h"
 #include "device/include/esco_parameters.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
+#include <bluetooth/sysprop.h>
 #include "stack/include/bt_hdr.h"
 #include "stack/include/btm_api_types.h"
 #include "stack/include/btm_client_interface.h"
@@ -44,7 +44,7 @@ using namespace bluetooth;
 /* SCO data path: false routes SCO over HCI, where btm_sco_hf_audio.cc plays
  * and records it; true (default) expects the controller to route it to PCM. */
 static bool bta_hf_client_sco_offload() {
-  return !osi_property_get_bool("bluetooth.hfp.hf.software_datapath.enabled", false);
+  return !bluetooth::os::GetSystemPropertyBool("bluetooth.hfp.hf.software_datapath.enabled", false);
 }
 
 enum {
@@ -164,7 +164,7 @@ static void bta_hf_client_esco_connreq_cback(tBTM_ESCO_EVT event, tBTM_ESCO_EVT_
   log::verbose("{}", event);
 
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_sco_handle(p_data->conn_evt.sco_inx);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong SCO handle to control block {}", p_data->conn_evt.sco_inx);
     return;
   }
@@ -192,7 +192,7 @@ static void bta_hf_client_sco_conn_cback(uint16_t sco_idx) {
   log::verbose("{}", sco_idx);
 
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_sco_handle(sco_idx);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong SCO handle to control block {}", sco_idx);
     return;
   }
@@ -218,7 +218,7 @@ static void bta_hf_client_sco_disc_cback(uint16_t sco_idx,
   log::verbose("sco_idx {}", sco_idx);
 
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_sco_handle(sco_idx);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong handle to control block {}", sco_idx);
     return;
   }
@@ -531,7 +531,7 @@ void bta_hf_client_sco_listen(tBTA_HF_CLIENT_DATA* p_data) {
   log::verbose("");
 
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_handle(p_data->hdr.layer_specific);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong handle to control block {}", p_data->hdr.layer_specific);
     return;
   }
@@ -569,7 +569,7 @@ void bta_hf_client_sco_conn_open(tBTA_HF_CLIENT_DATA* p_data) {
   log::verbose("");
 
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_handle(p_data->hdr.layer_specific);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong handle to control block {}", p_data->hdr.layer_specific);
     return;
   }
@@ -601,7 +601,7 @@ void bta_hf_client_sco_conn_close(tBTA_HF_CLIENT_DATA* p_data) {
   log::verbose("");
 
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_handle(p_data->hdr.layer_specific);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong handle to control block {}", p_data->hdr.layer_specific);
     return;
   }
@@ -638,7 +638,7 @@ void bta_hf_client_sco_open(tBTA_HF_CLIENT_DATA* p_data) {
   log::verbose("");
 
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_handle(p_data->hdr.layer_specific);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong handle to control block {}", p_data->hdr.layer_specific);
     return;
   }
@@ -658,7 +658,7 @@ void bta_hf_client_sco_open(tBTA_HF_CLIENT_DATA* p_data) {
  ******************************************************************************/
 void bta_hf_client_sco_close(tBTA_HF_CLIENT_DATA* p_data) {
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_handle(p_data->hdr.layer_specific);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("wrong handle to control block {}", p_data->hdr.layer_specific);
     return;
   }

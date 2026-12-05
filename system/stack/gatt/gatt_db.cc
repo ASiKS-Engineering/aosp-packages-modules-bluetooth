@@ -64,7 +64,7 @@ void gatts_init_service_db(tGATT_SVC_DB& db, const Uuid& service_uuid, bool is_p
 Uuid* gatts_get_service_uuid(tGATT_SVC_DB* p_db) {
   if (!p_db || p_db->attr_list.empty()) {
     log::error("service DB empty");
-    return NULL;
+    return nullptr;
   } else {
     return &p_db->attr_list[0].p_value->uuid;
   }
@@ -135,6 +135,53 @@ static tGATT_STATUS gatts_check_attr_readability(const tGATT_ATTR& attr, uint16_
 
       default:
         break;
+    }
+  }
+
+  return GATT_SUCCESS;
+}
+
+/** Check attribute notifiability. Returns status of operation. */
+static tGATT_STATUS gatts_check_attr_notifiability(const tGATT_ATTR& attr, uint16_t /* offset */,
+                                                   tGATT_SEC_FLAG sec_flag, uint8_t key_size) {
+  uint16_t min_key_size;
+  tGATT_PERM perm = attr.permission;
+
+  min_key_size = ((perm & GATT_ENCRYPT_KEY_SIZE_MASK) >> 12);
+  if (min_key_size != 0) {
+    min_key_size += 6;
+  }
+
+  if ((perm & GATT_READ_AUTH_REQUIRED) && !sec_flag.is_link_key_known && !sec_flag.is_encrypted) {
+    log::error("GATT_INSUF_AUTHENTICATION");
+    return GATT_INSUF_AUTHENTICATION;
+  }
+
+  if ((perm & GATT_READ_MITM_REQUIRED) && !sec_flag.is_link_key_authed) {
+    log::error("GATT_INSUF_AUTHENTICATION: MITM Required");
+    return GATT_INSUF_AUTHENTICATION;
+  }
+
+  if ((perm & GATT_READ_ENCRYPTED_REQUIRED) && !sec_flag.is_encrypted) {
+    log::error("GATT_INSUF_ENCRYPTION");
+    return GATT_INSUF_ENCRYPTION;
+  }
+
+  if ((perm & GATT_READ_ENCRYPTED_REQUIRED) && sec_flag.is_encrypted && (key_size < min_key_size)) {
+    log::error("GATT_INSUF_KEY_SIZE");
+    return GATT_INSUF_KEY_SIZE;
+  }
+
+  if (perm & GATT_PERM_READ_IF_ENCRYPTED_OR_DISCOVERABLE) {
+    if (sec_flag.can_read_discoverable_characteristics) {
+      // no checks here
+    } else {
+      if (!sec_flag.is_link_key_known || !sec_flag.is_encrypted) {
+        return GATT_INSUF_AUTHENTICATION;
+      }
+      if (key_size < min_key_size) {
+        return GATT_INSUF_KEY_SIZE;
+      }
     }
   }
 
@@ -524,6 +571,17 @@ tGATT_STATUS gatts_read_attr_perm_check(tGATT_SVC_DB* p_db, bool is_long, uint16
   return gatts_check_attr_readability(*p_attr, 0, is_long, sec_flag, key_size);
 }
 
+/* check if attribute can be notified. All parameters as in gatts_read_attr_perm_check */
+tGATT_STATUS gatts_notify_attr_perm_check(tGATT_SVC_DB* p_db, uint16_t handle,
+                                          tGATT_SEC_FLAG sec_flag, uint8_t key_size) {
+  tGATT_ATTR* p_attr = find_attr_by_handle(p_db, handle);
+  if (!p_attr) {
+    return GATT_NOT_FOUND;
+  }
+
+  return gatts_check_attr_notifiability(*p_attr, 0, sec_flag, key_size);
+}
+
 /*******************************************************************************
  *
  * Function         gatts_write_attr_perm_check
@@ -635,7 +693,7 @@ tGATT_STATUS gatts_write_attr_perm_check(tGATT_SVC_DB* p_db, uint8_t op_code, ui
       status = GATT_SUCCESS;
     }
 
-    if (p_data == NULL && len > 0) {
+    if (p_data == nullptr && len > 0) {
       return GATT_INVALID_PDU;
     }
 
@@ -697,11 +755,11 @@ static tGATT_STATUS gatts_send_app_read_request(tGATT_TCB& tcb, uint16_t cid, ui
                                                 uint16_t handle, uint16_t offset, uint32_t trans_id,
                                                 bt_gatt_db_attribute_type_t gatt_type) {
   tGATT_SRV_LIST_ELEM& el = *gatt_sr_find_i_rcb_by_handle(handle);
-  tCONN_ID conn_id = gatt_create_conn_id(tcb.tcb_idx, el.gatt_if);
+  tCONN_ID conn_id = gatt_create_conn_id(tcb.tcb_idx, el.app_id);
 
   if (trans_id == GATT_TRANS_ID_INVALID) {
     trans_id = gatt_sr_enqueue_cmd(tcb, cid, op_code, handle);
-    gatt_sr_update_cback_cnt(tcb, cid, el.gatt_if, true, true);
+    gatt_sr_update_cback_cnt(tcb, cid, el.app_id, true, true);
 
     if (trans_id == GATT_TRANS_ID_INVALID) {
       return (tGATT_STATUS)GATT_BUSY; /* max pending command, application error */
@@ -711,7 +769,7 @@ static tGATT_STATUS gatts_send_app_read_request(tGATT_TCB& tcb, uint16_t cid, ui
   bool is_long = (bool)(op_code == GATT_REQ_READ_BLOB);
 
   if (gatt_type == BTGATT_DB_DESCRIPTOR) {
-    tGATT_REG* p_reg = gatt_get_regcb(el.gatt_if);
+    tGATT_REG* p_reg = gatt_get_regcb(el.app_id);
     if (!p_reg || !p_reg->app_cb.p_req_cb) {
       log::warn("Call back not found for application conn_id={}", conn_id);
     } else {
@@ -720,7 +778,7 @@ static tGATT_STATUS gatts_send_app_read_request(tGATT_TCB& tcb, uint16_t cid, ui
     }
     return (tGATT_STATUS)GATT_PENDING;
   } else if (gatt_type == BTGATT_DB_CHARACTERISTIC) {
-    tGATT_REG* p_reg = gatt_get_regcb(el.gatt_if);
+    tGATT_REG* p_reg = gatt_get_regcb(el.app_id);
     if (!p_reg || !p_reg->app_cb.p_req_cb) {
       log::warn("Call back not found for application conn_id={}", conn_id);
     } else {

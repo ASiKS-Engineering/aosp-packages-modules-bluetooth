@@ -56,8 +56,6 @@ using namespace bluetooth::legacy::stack::sdp;
 using namespace bluetooth;
 
 // Protects the sdp_slots array from concurrent access.
-// TODO(b/415689442): Remove when btsec_sdp_database_thread_sync is shipped
-static std::recursive_mutex sdp_lock;
 
 /**
  * The need for a state variable have been reduced to two states.
@@ -118,17 +116,13 @@ static void init_sdp_slots_in_main_thread() {
 }
 
 static void init_sdp_slots() {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-    // We should not block this thread on main_thread to post this synchronously.
-    // As Init sequence is long and some other enable/init sequence may block the main thread for
-    // too long leading to timeout during synchronous execution. Doing this init asynchronously
-    // will be safe as SDP will be required post complete init anyway. Also, doing this
-    // synchronously on the same thread is also fine, but keeping the sdp access on main_thread to
-    // avoid any race whatsoever.
-    do_in_main_thread(common::BindOnce(&init_sdp_slots_in_main_thread));
-  } else {
-    init_sdp_slots_in_main_thread();
-  }
+  // We should not block this thread on main_thread to post this synchronously.
+  // As Init sequence is long and some other enable/init sequence may block the main thread for
+  // too long leading to timeout during synchronous execution. Doing this init asynchronously
+  // will be safe as SDP will be required post complete init anyway. Also, doing this
+  // synchronously on the same thread is also fine, but keeping the sdp access on main_thread to
+  // avoid any race whatsoever.
+  do_in_main_thread(common::BindOnce(&init_sdp_slots_in_main_thread));
 }
 
 BtStatus sdp_server_init() {
@@ -139,9 +133,6 @@ BtStatus sdp_server_init() {
 
 static void cleanup_in_main_thread() {
   log::verbose("Sdp Server Cleanup");
-  if (!com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-    std::unique_lock<std::recursive_mutex> lock(sdp_lock);
-  }
   int i;
   for (i = 0; i < MAX_SDP_SLOTS; i++) {
     /*remove_sdp_record(i); we cannot send messages to the other threads, since
@@ -152,13 +143,7 @@ static void cleanup_in_main_thread() {
   }
 }
 
-void sdp_server_cleanup() {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-    get_main_thread()->DoInThreadSynchronously(&cleanup_in_main_thread);
-  } else {
-    cleanup_in_main_thread();
-  }
-}
+void sdp_server_cleanup() { get_main_thread()->DoInThreadSynchronously(&cleanup_in_main_thread); }
 
 int get_sdp_records_size(bluetooth_sdp_record* in_record, int count) {
   bluetooth_sdp_record* record = in_record;
@@ -192,8 +177,8 @@ void copy_sdp_records(bluetooth_sdp_record* in_records, bluetooth_sdp_record* ou
     out_record = &out_records[i];
     *out_record = *in_record;
 
-    if (in_record->hdr.service_name == NULL || in_record->hdr.service_name_length == 0) {
-      out_record->hdr.service_name = NULL;
+    if (in_record->hdr.service_name == nullptr || in_record->hdr.service_name_length == 0) {
+      out_record->hdr.service_name = nullptr;
       out_record->hdr.service_name_length = 0;
     } else {
       out_record->hdr.service_name = free_ptr;  // Update service_name pointer
@@ -203,13 +188,13 @@ void copy_sdp_records(bluetooth_sdp_record* in_records, bluetooth_sdp_record* ou
       *(free_ptr) = '\0';  // Set '\0' termination of string
       free_ptr++;
     }
-    if (in_record->hdr.user1_ptr != NULL) {
+    if (in_record->hdr.user1_ptr != nullptr) {
       out_record->hdr.user1_ptr = (uint8_t*)free_ptr;  // Update pointer
       memcpy(free_ptr, in_record->hdr.user1_ptr,
              in_record->hdr.user1_ptr_len);  // Copy content
       free_ptr += in_record->hdr.user1_ptr_len;
     }
-    if (in_record->hdr.user2_ptr != NULL) {
+    if (in_record->hdr.user2_ptr != nullptr) {
       out_record->hdr.user2_ptr = (uint8_t*)free_ptr;  // Update pointer
       memcpy(free_ptr, in_record->hdr.user2_ptr,
              in_record->hdr.user2_ptr_len);  // Copy content
@@ -238,19 +223,14 @@ static int alloc_sdp_slot_in_main_thread(bluetooth_sdp_record* in_record) {
                  record->ops.supported_formats_list_len);
   }
 
-  {
-    if (!com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      std::unique_lock<std::recursive_mutex> lock(sdp_lock);
-    }
-
-    for (int i = 0; i < MAX_SDP_SLOTS; i++) {
-      if (sdp_slots[i].state == SDP_RECORD_FREE) {
-        sdp_slots[i].state = SDP_RECORD_ALLOCED;
-        sdp_slots[i].record_data = record;
-        return i;
-      }
+  for (int i = 0; i < MAX_SDP_SLOTS; i++) {
+    if (sdp_slots[i].state == SDP_RECORD_FREE) {
+      sdp_slots[i].state = SDP_RECORD_ALLOCED;
+      sdp_slots[i].record_data = record;
+      return i;
     }
   }
+
   log::error("failed - no more free slots!");
   /* Rearly the optimist is too optimistic, and cleanup is needed...*/
   osi_free(record);
@@ -258,36 +238,26 @@ static int alloc_sdp_slot_in_main_thread(bluetooth_sdp_record* in_record) {
 }
 
 static int alloc_sdp_slot(bluetooth_sdp_record* in_record) {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      return get_main_thread()->DoInThreadSynchronously(&alloc_sdp_slot_in_main_thread, in_record);
-  }
-
-  return alloc_sdp_slot_in_main_thread(in_record);
+  return get_main_thread()->DoInThreadSynchronously(&alloc_sdp_slot_in_main_thread, in_record);
 }
 
 static int free_sdp_slot(int id) {
   int handle = -1;
-  bluetooth_sdp_record* record = NULL;
+  bluetooth_sdp_record* record = nullptr;
   if (id < 0 || id >= MAX_SDP_SLOTS) {
     log::error("failed - id {} is invalid", id);
     return handle;
   }
 
-  {
-    if (!com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      std::unique_lock<std::recursive_mutex> lock(sdp_lock);
-    }
-
-    handle = sdp_slots[id].sdp_handle;
-    sdp_slots[id].sdp_handle = 0;
-    if (sdp_slots[id].state != SDP_RECORD_FREE) {
-      /* safe a copy of the pointer, and free after unlock() */
-      record = sdp_slots[id].record_data;
-    }
-    sdp_slots[id].state = SDP_RECORD_FREE;
+  handle = sdp_slots[id].sdp_handle;
+  sdp_slots[id].sdp_handle = 0;
+  if (sdp_slots[id].state != SDP_RECORD_FREE) {
+    /* safe a copy of the pointer, and free after unlock() */
+    record = sdp_slots[id].record_data;
   }
+  sdp_slots[id].state = SDP_RECORD_FREE;
 
-  if (record != NULL) {
+  if (record != nullptr) {
     osi_free(record);
   } else {
     // Record have already been freed
@@ -299,18 +269,14 @@ static int free_sdp_slot(int id) {
 static const sdp_slot_t* start_create_sdp_in_main_thread(int id) {
   if (id >= MAX_SDP_SLOTS) {
     log::error("failed - id {} is invalid", id);
-    return NULL;
-  }
-
-  if (!com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-    std::unique_lock<std::recursive_mutex> lock(sdp_lock);
+    return nullptr;
   }
 
   if (sdp_slots[id].state != SDP_RECORD_ALLOCED) {
     /* The record have been removed before this event occurred - e.g. deinit */
     log::error("failed - state for id {} is sdp_slots[id].state = {} expected {}", id,
                sdp_slots[id].state, SDP_RECORD_ALLOCED);
-    return NULL;
+    return nullptr;
   }
 
   return &(sdp_slots[id]);
@@ -321,27 +287,13 @@ static const sdp_slot_t* start_create_sdp_in_main_thread(int id) {
  * SDP_RECORD_CREATE_INITIATED.
  */
 static const sdp_slot_t* start_create_sdp(int id) {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      return get_main_thread()->DoInThreadSynchronously(&start_create_sdp_in_main_thread, id);
-  }
-
-  return start_create_sdp_in_main_thread(id);
+  return get_main_thread()->DoInThreadSynchronously(&start_create_sdp_in_main_thread, id);
 }
 
-static void set_sdp_handle_in_main_thread(int id, int handle) {
-  if (!com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-    std::unique_lock<std::recursive_mutex> lock(sdp_lock);
-  }
-  sdp_slots[id].sdp_handle = handle;
-}
+static void set_sdp_handle_in_main_thread(int id, int handle) { sdp_slots[id].sdp_handle = handle; }
 
 static void set_sdp_handle(int id, int handle) {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      get_main_thread()->DoInThreadSynchronously(&set_sdp_handle_in_main_thread, id, handle);
-  }
-  else {
-    set_sdp_handle_in_main_thread(id, handle);
-  }
+  return get_main_thread()->DoInThreadSynchronously(&set_sdp_handle_in_main_thread, id, handle);
 }
 
 static BtStatus create_sdp_record_in_main_thread(bluetooth_sdp_record* record, int* record_handle) {
@@ -362,12 +314,8 @@ static BtStatus create_sdp_record_in_main_thread(bluetooth_sdp_record* record, i
 }
 
 BtStatus create_sdp_record(bluetooth_sdp_record* record, int* record_handle) {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      return get_main_thread()->DoInThreadSynchronously(&create_sdp_record_in_main_thread,
-                                                      record, record_handle);
-  }
-
-  return create_sdp_record_in_main_thread(record, record_handle);
+  return get_main_thread()->DoInThreadSynchronously(&create_sdp_record_in_main_thread, record,
+                                                    record_handle);
 }
 
 static BtStatus remove_sdp_record_in_main_thread(int record_id) {
@@ -379,15 +327,10 @@ static BtStatus remove_sdp_record_in_main_thread(int record_id) {
 
   bluetooth_sdp_record* record;
   bluetooth_sdp_types sdp_type = SDP_TYPE_RAW;
-  {
-    if (!com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      std::unique_lock<std::recursive_mutex> lock(sdp_lock);
-    }
 
-    record = sdp_slots[record_id].record_data;
-    if (record != NULL) {
-      sdp_type = record->hdr.type;
-    }
+  record = sdp_slots[record_id].record_data;
+  if (record != nullptr) {
+    sdp_type = record->hdr.type;
   }
 
   tBTA_SERVICE_ID service_id = 0;
@@ -427,12 +370,7 @@ static BtStatus remove_sdp_record_in_main_thread(int record_id) {
 }
 
 BtStatus remove_sdp_record(int record_id) {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      return get_main_thread()->DoInThreadSynchronously(&remove_sdp_record_in_main_thread,
-                                                      record_id);
-  }
-
-  return remove_sdp_record_in_main_thread(record_id);
+  return get_main_thread()->DoInThreadSynchronously(&remove_sdp_record_in_main_thread, record_id);
 }
 
 /******************************************************************************
@@ -512,13 +450,7 @@ static void handle_create_record_event_in_main_thread(int id) {
 }
 
 void on_create_record_event(int id) {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      get_main_thread()->DoInThreadSynchronously(&handle_create_record_event_in_main_thread,
-                                                      id);
-  }
-  else {
-    handle_create_record_event_in_main_thread(id);
-  }
+  get_main_thread()->DoInThreadSynchronously(&handle_create_record_event_in_main_thread, id);
 }
 
 static void handle_remove_record_event_in_main_thread(int handle) {
@@ -535,13 +467,7 @@ static void handle_remove_record_event_in_main_thread(int handle) {
 }
 
 void on_remove_record_event(int id) {
-  if (com_android_bluetooth_flags_btsec_sdp_database_thread_sync()) {
-      get_main_thread()->DoInThreadSynchronously(&handle_remove_record_event_in_main_thread,
-                                                      id);
-  }
-  else {
-    handle_remove_record_event_in_main_thread(id);
-  }
+  get_main_thread()->DoInThreadSynchronously(&handle_remove_record_event_in_main_thread, id);
 }
 
 /****
@@ -784,10 +710,12 @@ static int add_pbaps_sdp(const bluetooth_sdp_pse_record* rec) {
   status &= get_legacy_stack_sdp_api()->SDP_AddAttribute(sdp_handle, ATTR_ID_SUPPORTED_REPOSITORIES,
                                                          UINT_DESC_TYPE, (uint32_t)1,
                                                          (uint8_t*)&rec->supported_repositories);
-  /* Add supported feature 4 bytes*/
-  UINT32_TO_BE_STREAM(p_temp, rec->supported_features);
-  status &= get_legacy_stack_sdp_api()->SDP_AddAttribute(
-          sdp_handle, ATTR_ID_PBAP_SUPPORTED_FEATURES, UINT_DESC_TYPE, (uint32_t)4, temp);
+  /* Add supported feature 4 bytes */
+  if (!com_android_bluetooth_flags_pbap_version_selection() || rec->hdr.profile_version >= 0x0102) {
+    UINT32_TO_BE_STREAM(p_temp, rec->supported_features);
+    status &= get_legacy_stack_sdp_api()->SDP_AddAttribute(
+            sdp_handle, ATTR_ID_PBAP_SUPPORTED_FEATURES, UINT_DESC_TYPE, (uint32_t)4, temp);
+  }
 
   /* Add the L2CAP PSM if present */
   if (rec->hdr.l2cap_psm != -1) {

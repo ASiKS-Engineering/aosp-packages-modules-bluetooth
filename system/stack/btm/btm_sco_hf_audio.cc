@@ -38,7 +38,7 @@
 #include <cstdint>
 #include <cstring>
 
-#include "osi/include/properties.h"
+#include <bluetooth/sysprop.h>
 #include "stack/btm/btm_sco.h"
 #include "stack/include/btm_api_types.h"
 
@@ -266,7 +266,7 @@ int32_t SampleRateForCodec(tBTM_SCO_CODEC_TYPE codec) {
 }  // namespace
 
 bool is_enabled() {
-  return osi_property_get_bool("bluetooth.hfp.hf.software_datapath.enabled", false);
+  return bluetooth::os::GetSystemPropertyBool("bluetooth.hfp.hf.software_datapath.enabled", false);
 }
 
 void start(tBTM_SCO_CODEC_TYPE codec) {
